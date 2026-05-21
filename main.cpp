@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstring>
 #include <deque>
 #include <iomanip>
 #include <iostream>
@@ -790,43 +791,292 @@ private:
     }
 };
 
-int main() {
-    ios::sync_with_stdio(false);
-    cin.tie(nullptr);
+namespace {
+string trim(const string& s) {
+    size_t start = s.find_first_not_of(" \t\r\n");
+    if (start == string::npos) return "";
+    size_t end = s.find_last_not_of(" \t\r\n");
+    return s.substr(start, end - start + 1);
+}
 
+vector<string> splitLines(const string& s) {
+    vector<string> lines;
+    string line;
+    istringstream iss(s);
+    while (getline(iss, line)) lines.push_back(line);
+    if (lines.empty()) lines.push_back("");
+    return lines;
+}
+
+bool parseInt(const string& s, int& out) {
+    stringstream ss(s);
+    ss >> out;
+    return ss && ss.eof();
+}
+
+bool parseDouble(const string& s, double& out) {
+    stringstream ss(s);
+    ss >> out;
+    return ss && ss.eof();
+}
+}  // namespace
+
+class NcursesUI {
+public:
+    void run() {
+        initscr();
+        cbreak();
+        noecho();
+        keypad(stdscr, TRUE);
+        curs_set(0);
+        colorsEnabled = has_colors();
+        if (colorsEnabled) {
+            start_color();
+            init_pair(1, COLOR_CYAN, COLOR_BLACK);
+            init_pair(2, COLOR_BLACK, COLOR_CYAN);
+        }
+
+        vector<string> menuItems = {
+            "Add student",
+            "Add room",
+            "Add compatibility",
+            "Run allocation cycle",
+            "Process waitlist once",
+            "Add swap request",
+            "Detect swap chains",
+            "Undo last swap",
+            "Show report",
+            "List students by CGPA (BST)",
+            "Load sample data",
+            "Exit"
+        };
+
+        int choice = 0;
+        bool running = true;
+        while (running) {
+            drawMenu(menuItems, choice);
+            int ch = getch();
+            switch (ch) {
+                case KEY_UP:
+                    choice = (choice == 0) ? static_cast<int>(menuItems.size()) - 1 : choice - 1;
+                    break;
+                case KEY_DOWN:
+                    choice = (choice + 1) % static_cast<int>(menuItems.size());
+                    break;
+                case 10:
+                case KEY_ENTER:
+                    running = handleSelection(choice);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        endwin();
+    }
+
+private:
     HostelSystem system;
-    while (true) {
-        cout << "\n--- Campus Hostel Allocation ---\n";
-        cout << "1. Add student\n";
-        cout << "2. Add room\n";
-        cout << "3. Add compatibility\n";
-        cout << "4. Run allocation cycle\n";
-        cout << "5. Process waitlist once\n";
-        cout << "6. Add swap request\n";
-        cout << "7. Detect swap chains\n";
-        cout << "8. Undo last swap\n";
-        cout << "9. Show report\n";
-        cout << "10. List students by CGPA (BST)\n";
-        cout << "11. Load sample data\n";
-        cout << "0. Exit\n";
-        cout << "Choice: ";
-        int choice;
-        if (!(cin >> choice)) break;
-        switch (choice) {
-            case 1: system.addStudent(); break;
-            case 2: system.addRoom(); break;
-            case 3: system.addCompatibility(); break;
-            case 4: system.allocateCycle(); break;
-            case 5: system.processWaitlistOnce(); break;
-            case 6: system.addSwapRequest(); break;
-            case 7: system.detectSwapChains(); break;
-            case 8: system.undoLastSwap(); break;
-            case 9: system.report(); break;
-            case 10: system.listStudentsByCgpa(); break;
-            case 11: system.loadSampleData(); break;
-            case 0: return 0;
-            default: cout << "Invalid choice.\n"; break;
+    bool colorsEnabled{false};
+
+    void drawMenu(const vector<string>& items, int selected) {
+        clear();
+        if (colorsEnabled) attron(COLOR_PAIR(1));
+        mvprintw(1, 2, "Campus Hostel Allocation - UI");
+        if (colorsEnabled) attroff(COLOR_PAIR(1));
+        mvprintw(2, 2, "Use ↑/↓ to navigate, Enter to select");
+
+        int startRow = 4;
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (static_cast<int>(i) == selected) {
+                if (colorsEnabled) attron(COLOR_PAIR(2));
+                mvprintw(startRow + static_cast<int>(i), 4, "%s", items[i].c_str());
+                if (colorsEnabled) attroff(COLOR_PAIR(2));
+            } else {
+                mvprintw(startRow + static_cast<int>(i), 4, "%s", items[i].c_str());
+            }
+        }
+        refresh();
+    }
+
+    void showMessage(const string& title, const string& message) {
+        vector<string> lines = splitLines(message);
+        int width = 0;
+        for (const string& line : lines) width = max(width, static_cast<int>(line.size()));
+        width = min(COLS - 6, max(30, width + 4));
+        int height = min(LINES - 6, static_cast<int>(lines.size()) + 6);
+
+        WINDOW* win = newwin(height, width, (LINES - height) / 2, (COLS - width) / 2);
+        box(win, 0, 0);
+        mvwprintw(win, 1, 2, "%s", title.c_str());
+        int row = 3;
+        for (const string& line : lines) {
+            if (row >= height - 2) break;
+            mvwprintw(win, row++, 2, "%s", line.c_str());
+        }
+        mvwprintw(win, height - 2, 2, "Press any key to continue");
+        wrefresh(win);
+        wgetch(win);
+        delwin(win);
+        touchwin(stdscr);
+        refresh();
+    }
+
+    void showTextViewer(const string& title, const string& text) {
+        vector<string> lines = splitLines(text);
+        int offset = 0;
+        int viewHeight = LINES - 6;
+        while (true) {
+            clear();
+            if (colorsEnabled) attron(COLOR_PAIR(1));
+            mvprintw(1, 2, "%s", title.c_str());
+            if (colorsEnabled) attroff(COLOR_PAIR(1));
+            mvprintw(2, 2, "Use ↑/↓ to scroll, q to close");
+            for (int i = 0; i < viewHeight; ++i) {
+                int idx = offset + i;
+                if (idx >= static_cast<int>(lines.size())) break;
+                mvprintw(4 + i, 2, "%s", lines[idx].c_str());
+            }
+            refresh();
+            int ch = getch();
+            if (ch == 'q' || ch == 27) break;
+            if (ch == KEY_UP && offset > 0) offset--;
+            if (ch == KEY_DOWN && offset + viewHeight < static_cast<int>(lines.size())) offset++;
         }
     }
+
+    bool promptString(const string& label, string& out, int maxLen = 64) {
+        int width = min(COLS - 6, max(40, static_cast<int>(label.size()) + maxLen + 6));
+        int height = 7;
+        WINDOW* win = newwin(height, width, (LINES - height) / 2, (COLS - width) / 2);
+        box(win, 0, 0);
+        mvwprintw(win, 1, 2, "%s", label.c_str());
+        mvwprintw(win, 2, 2, "(blank to cancel)");
+        wmove(win, 4, 2);
+        wrefresh(win);
+        echo();
+        curs_set(1);
+        char buf[256];
+        memset(buf, 0, sizeof(buf));
+        wgetnstr(win, buf, min(maxLen, static_cast<int>(sizeof(buf) - 1)));
+        noecho();
+        curs_set(0);
+        delwin(win);
+        touchwin(stdscr);
+        refresh();
+        out = trim(string(buf));
+        return !out.empty();
+    }
+
+    bool promptInt(const string& label, int& out) {
+        while (true) {
+            string input;
+            if (!promptString(label, input, 32)) return false;
+            if (parseInt(input, out)) return true;
+            showMessage("Input error", "Please enter a valid integer.");
+        }
+    }
+
+    bool promptDouble(const string& label, double& out) {
+        while (true) {
+            string input;
+            if (!promptString(label, input, 32)) return false;
+            if (parseDouble(input, out)) return true;
+            showMessage("Input error", "Please enter a valid number.");
+        }
+    }
+
+    bool handleSelection(int choice) {
+        switch (choice) {
+            case 0: handleAddStudent(); break;
+            case 1: handleAddRoom(); break;
+            case 2: handleAddCompatibility(); break;
+            case 3: showMessage("Allocation", system.allocateCycle()); break;
+            case 4: showMessage("Waitlist", system.processWaitlistOnce()); break;
+            case 5: handleAddSwapRequest(); break;
+            case 6: showTextViewer("Swap chains", system.detectSwapChains()); break;
+            case 7: showMessage("Undo swap", system.undoLastSwap()); break;
+            case 8: showTextViewer("Report", system.report()); break;
+            case 9: showTextViewer("Students (BST)", system.listStudentsByCgpa()); break;
+            case 10: showMessage("Sample data", system.loadSampleData()); break;
+            case 11: return false;
+            default: break;
+        }
+        return true;
+    }
+
+    void handleAddRoom() {
+        string id;
+        if (!promptString("Room ID", id, 32)) return;
+        int typeInt;
+        if (!promptInt("Room type (1=Single,2=Double,3=Triple)", typeInt)) return;
+        if (typeInt < 1 || typeInt > 3) {
+            showMessage("Input error", "Room type must be 1, 2, or 3.");
+            return;
+        }
+        int cap;
+        if (!promptInt("Capacity", cap)) return;
+        if (cap <= 0) {
+            showMessage("Input error", "Capacity must be positive.");
+            return;
+        }
+        string result = system.addRoom(id, roomTypeFromInt(typeInt), cap);
+        showMessage("Add room", result);
+    }
+
+    void handleAddStudent() {
+        Student s;
+        if (!promptInt("Student ID", s.id)) return;
+        if (!promptString("Name", s.name, 64)) return;
+        if (!promptDouble("CGPA", s.cgpa)) return;
+        if (!promptInt("Seniority (year)", s.seniority)) return;
+        int special;
+        if (!promptInt("Special needs? (1=yes,0=no)", special)) return;
+        s.specialNeeds = (special == 1);
+        if (!promptInt("Distance to campus (km)", s.distanceKm)) return;
+        if (!promptInt("Family background (0=low,1=mid,2=high support)", s.familyBackground)) return;
+        if (!promptInt("Previous no-show count", s.prevNoShow)) return;
+        int prefCount;
+        if (!promptInt("Number of room preferences (0-3)", prefCount)) return;
+        if (prefCount < 0 || prefCount > 3) {
+            showMessage("Input error", "Preference count must be between 0 and 3.");
+            return;
+        }
+        for (int i = 0; i < prefCount; ++i) {
+            int prefInt;
+            if (!promptInt("Preference (1=Single,2=Double,3=Triple)", prefInt)) return;
+            if (prefInt < 1 || prefInt > 3) {
+                showMessage("Input error", "Preference must be 1, 2, or 3.");
+                return;
+            }
+            s.preferences.push_back(roomTypeFromInt(prefInt));
+        }
+        if (!promptInt("Roommate request ID (-1 if none)", s.roommateId)) return;
+
+        string result = system.addStudent(s);
+        showMessage("Add student", result);
+    }
+
+    void handleAddCompatibility() {
+        int a, b, val;
+        if (!promptInt("Student A ID", a)) return;
+        if (!promptInt("Student B ID", b)) return;
+        if (!promptInt("Compatible? (1=yes,0=no)", val)) return;
+        string result = system.addCompatibility(a, b, val == 1);
+        showMessage("Compatibility", result);
+    }
+
+    void handleAddSwapRequest() {
+        int from, to;
+        if (!promptInt("Swap requester ID", from)) return;
+        if (!promptInt("Requested student ID", to)) return;
+        string result = system.addSwapRequest(from, to);
+        showMessage("Swap request", result);
+    }
+};
+
+int main() {
+    NcursesUI ui;
+    ui.run();
     return 0;
 }
