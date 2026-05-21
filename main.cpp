@@ -3,7 +3,6 @@
 #include <deque>
 #include <iomanip>
 #include <iostream>
-#include <limits>
 #include <queue>
 #include <sstream>
 #include <string>
@@ -129,6 +128,13 @@ class RoomInventory {
 public:
     bool hasRoom(const string& id) const {
         return rooms.find(id) != rooms.end();
+    }
+
+    bool hasOccupant(const string& roomId, int studentId) const {
+        auto it = rooms.find(roomId);
+        if (it == rooms.end()) return false;
+        const Room& room = it->second;
+        return find(room.occupants.begin(), room.occupants.end(), studentId) != room.occupants.end();
     }
 
     void addRoom(const string& id, RoomType type, int capacity) {
@@ -340,6 +346,14 @@ class SwapGraph {
 public:
     void addEdge(int from, int to) { adj[from].push_back(to); }
 
+    void removeEdge(int from, int to) {
+        auto it = adj.find(from);
+        if (it == adj.end()) return;
+        auto& edges = it->second;
+        edges.erase(remove(edges.begin(), edges.end(), to), edges.end());
+        if (edges.empty()) adj.erase(it);
+    }
+
     vector<int> findFirstCycle() const {
         unordered_map<int, int> color;
         vector<int> path;
@@ -493,6 +507,11 @@ public:
             out << cycle[i] << (i + 1 == cycle.size() ? "" : " -> ");
         }
         if (executeSwapChain(cycle)) {
+            for (size_t i = 0; i < cycle.size(); ++i) {
+                int from = cycle[i];
+                int to = cycle[(i + 1) % cycle.size()];
+                swapGraph.removeEdge(from, to);
+            }
             out << "\nSwap chain executed.";
         } else {
             out << "\nSwap chain failed due to conflicts.";
@@ -504,29 +523,32 @@ public:
         if (swapStack.empty()) {
             return "No swap to undo.";
         }
-        SwapRecord rec = swapStack.back();
+        const SwapRecord& rec = swapStack.back();
+        if (rec.before.size() != rec.after.size() || rec.before.empty()) {
+            return "Undo failed: invalid swap record.";
+        }
+
+        size_t n = rec.before.size();
+        for (size_t i = 0; i < n; ++i) {
+            int id = rec.before[i].first;
+            const string& currentRoom = rec.after[i].second;
+            if (!students.count(id) || !inventory.hasOccupant(currentRoom, id)) {
+                return "Undo failed: room state changed.";
+            }
+        }
+
+        for (size_t i = 0; i < n; ++i) {
+            int id = rec.before[i].first;
+            int restoreId = rec.before[(i + 1) % n].first;
+            const string& currentRoom = rec.after[i].second;
+            const string& originalRoom = rec.before[i].second;
+            if (!inventory.replaceOccupant(currentRoom, id, restoreId)) {
+                return "Undo failed: room state changed.";
+            }
+            students[id].roomId = originalRoom;
+        }
+
         swapStack.pop_back();
-
-        unordered_map<int, string> oldRoom;
-        unordered_map<int, string> newRoom;
-        unordered_map<string, int> roomToStudentAfter;
-        for (const auto& kv : rec.before) oldRoom[kv.first] = kv.second;
-        for (const auto& kv : rec.after) {
-            newRoom[kv.first] = kv.second;
-            roomToStudentAfter[kv.second] = kv.first;
-        }
-
-        for (const auto& kv : rec.before) {
-            int id = kv.first;
-            students[id].roomId = oldRoom[id];
-        }
-        for (const auto& kv : rec.before) {
-            int id = kv.first;
-            const string& room = oldRoom[id];
-            int movedIn = roomToStudentAfter[room];
-            inventory.replaceOccupant(room, movedIn, id);
-        }
-
         return "Last swap undone.";
     }
 
@@ -711,10 +733,8 @@ private:
                 s.fairnessScore++;
                 fairnessQueue.push_back(id);
                 inFairnessQueue.insert(id);
-                if (!inWaitlist.count(id)) {
-                    waitlist.push({id, s.waitTime, s.fairnessScore});
-                    inWaitlist.insert(id);
-                }
+                waitlist.push({id, s.waitTime, s.fairnessScore});
+                inWaitlist.insert(id);
             }
         }
     }
@@ -900,13 +920,32 @@ private:
     }
 
     void showMessage(const string& title, const string& message) {
+        if (LINES < 8 || COLS < 40) {
+            clear();
+            mvprintw(0, 0, "%s", title.c_str());
+            mvprintw(1, 0, "%s", message.c_str());
+            mvprintw(3, 0, "Terminal too small for full dialog.");
+            refresh();
+            getch();
+            return;
+        }
         vector<string> lines = splitLines(message);
         int width = 0;
         for (const string& line : lines) width = max(width, static_cast<int>(line.size()));
-        width = min(COLS - 6, max(30, width + 4));
-        int height = min(LINES - 6, static_cast<int>(lines.size()) + 6);
+        int maxWidth = max(10, COLS - 6);
+        int maxHeight = max(6, LINES - 6);
+        width = min(maxWidth, max(30, width + 4));
+        int height = min(maxHeight, static_cast<int>(lines.size()) + 6);
 
         WINDOW* win = newwin(height, width, (LINES - height) / 2, (COLS - width) / 2);
+        if (!win) {
+            clear();
+            mvprintw(0, 0, "%s", title.c_str());
+            mvprintw(1, 0, "%s", message.c_str());
+            refresh();
+            getch();
+            return;
+        }
         box(win, 0, 0);
         mvwprintw(win, 1, 2, "%s", title.c_str());
         int row = 3;
@@ -923,9 +962,13 @@ private:
     }
 
     void showTextViewer(const string& title, const string& text) {
+        if (LINES < 8 || COLS < 40) {
+            showMessage(title, text);
+            return;
+        }
         vector<string> lines = splitLines(text);
         int offset = 0;
-        int viewHeight = LINES - 6;
+        int viewHeight = max(1, LINES - 6);
         while (true) {
             clear();
             if (colorsEnabled) attron(COLOR_PAIR(1));
@@ -946,9 +989,16 @@ private:
     }
 
     bool promptString(const string& label, string& out, int maxLen = 64) {
-        int width = min(COLS - 6, max(40, static_cast<int>(label.size()) + maxLen + 6));
+        if (LINES < 8 || COLS < 40) {
+            showMessage("Input error", "Terminal too small for input dialog.");
+            return false;
+        }
+        int width = min(max(10, COLS - 6), max(40, static_cast<int>(label.size()) + maxLen + 6));
         int height = 7;
         WINDOW* win = newwin(height, width, (LINES - height) / 2, (COLS - width) / 2);
+        if (!win) {
+            return false;
+        }
         box(win, 0, 0);
         mvwprintw(win, 1, 2, "%s", label.c_str());
         mvwprintw(win, 2, 2, "(blank to cancel)");
